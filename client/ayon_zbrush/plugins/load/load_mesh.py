@@ -1,5 +1,5 @@
 import os
-from ayon_core.pipeline import load, get_representation_path
+from ayon_core.pipeline import load
 from ayon_zbrush.api.pipeline import (
     containerise, remove_container_data, imprint
 )
@@ -16,8 +16,9 @@ class MeshLoader(load.LoaderPlugin):
     icon = "code-fork"
     color = "white"
 
-    def load(self, context, name=None, namespace=None, data=None):
-        file_path = os.path.normpath(self.filepath_from_context(context))
+    @staticmethod
+    def _import_mesh(file_path):
+        normalized_path = os.path.normpath(file_path).replace("\\", "/")
         load_zscript = """
 [IFreeze,
 [VarSet, filename, "{filepath}"]
@@ -25,26 +26,23 @@ class MeshLoader(load.LoaderPlugin):
 [IKeyPress, 13, [IPress, Tool:Import:Import]]
 ]
 
-""".format(filepath=file_path)
+""".format(filepath=normalized_path)
         execute_zscript(load_zscript)
+
+    def load(self, context, name=None, namespace=None, data=None):
+        file_path = self.filepath_from_context(context)
+        self._import_mesh(file_path)
 
         return containerise(
             name,
             context,
+            namespace=namespace or "",
             loader=self.__class__.__name__)
 
     def update(self, container, context):
         repre_entity = context["representation"]
-        path = get_representation_path(repre_entity)
-        load_zscript = """
-[IFreeze,
-[VarSet, filename, "{filepath}"]
-[FileNameSetNext, #filename]
-[IKeyPress, 13, [IPress, Tool:Import:Import]]
-]
-
-""".format(filepath=path)
-        execute_zscript(load_zscript)
+        path = self.filepath_from_context(context)
+        self._import_mesh(path)
         representation_id = str(repre_entity["id"])
         imprint(container,
                 {"representation": representation_id,

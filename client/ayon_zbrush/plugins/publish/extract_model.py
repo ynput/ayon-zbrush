@@ -21,8 +21,10 @@ class ExtractModel(publish.Extractor,
 
     def process(self, instance):
         creator_attrs = instance.data["creator_attributes"]
-        subd_level = creator_attrs.get("subd_level")
-        export_format = creator_attrs.get("exportFormat")
+        subd_level = creator_attrs.get("subd_level", 0)
+        if subd_level is None:
+            subd_level = 0
+        export_format = creator_attrs.get("exportFormat") or "obj"
         stagingdir = self.staging_dir(instance)
         filename = f"{instance.name}.{export_format}"
         filepath = os.path.join(stagingdir, filename)
