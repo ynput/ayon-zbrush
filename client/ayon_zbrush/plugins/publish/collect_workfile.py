@@ -11,16 +11,19 @@ class CollectWorkfile(pyblish.api.InstancePlugin):
 
     def process(self, instance):
         context = instance.context
-        current_file = context.data["currentFile"]
+        current_file = context.data.get("currentFile")
+        if not current_file:
+            self.log.warning("No current workfile found.")
+            return
 
         self.log.info(
             "Workfile path used for workfile family: {}".format(current_file)
         )
 
         dirpath, filename = os.path.split(current_file)
-        basename, ext = os.path.splitext(filename)
+        _basename, ext = os.path.splitext(filename)
 
-        instance.data["representations"].append({
+        instance.data.setdefault("representations", []).append({
             "name": ext.lstrip("."),
             "ext": ext.lstrip("."),
             "files": filename,
@@ -28,5 +31,5 @@ class CollectWorkfile(pyblish.api.InstancePlugin):
         })
 
         self.log.info("Collected workfile instance: {}".format(
-            json.dumps(instance.data, indent=4)
+            json.dumps(instance.data, indent=4, default=str)
         ))
