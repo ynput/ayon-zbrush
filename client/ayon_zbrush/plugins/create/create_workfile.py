@@ -76,6 +76,7 @@ class CreateWorkfile(plugin.ZbrushAutoCreator):
                 task_entity=task_entity,
                 variant=variant,
                 host_name=host_name,
+                product_type=self.product_base_type,
             )
             current_instance["folderPath"] = folder_path
             current_instance["task"] = task_entity["name"]

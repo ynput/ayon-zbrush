@@ -3,8 +3,6 @@ import os
 from ayon_zbrush import ZBRUSH_HOST_DIR
 from ayon_applications import PreLaunchHook, LaunchTypes
 
-
-
 class CreateZMenuScript(PreLaunchHook):
     """Create AYON Menu Zscript to Zbrush.
 
@@ -24,7 +22,6 @@ class CreateZMenuScript(PreLaunchHook):
         zscript_txt = os.path.join(zscript_path, "ayon_zbrush_menu.txt")
         with open(zscript_txt, "w") as zscript:
             zscript.write(self.ayon_menu())
-            zscript.close()
 
     def ayon_menu(self):
         python_exe = os.environ["AYON_EXECUTABLE"]

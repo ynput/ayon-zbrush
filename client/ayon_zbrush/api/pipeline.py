@@ -1,6 +1,5 @@
 """Pipeline tools for AYON Zbrush integration."""
 import os
-import ast
 import json
 import shutil
 import logging
@@ -19,7 +18,7 @@ from ayon_core.pipeline.context_tools import get_global_context
 from ayon_core.settings import get_current_project_settings
 from ayon_core.lib import register_event_callback
 from ayon_zbrush import ZBRUSH_HOST_DIR
-from .lib import execute_zscript, get_workdir
+from .lib import execute_zscript, execute_zscript_and_wait, get_workdir
 
 ZBRUSH_SECTION_NAME_CONTEXT = "context"
 ZBRUSH_METADATA_CREATE_CONTEXT = "create_context"
@@ -36,7 +35,7 @@ class ZbrushHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
     def install(self):
         # Create workdir folder if does not exist yet
         workdir = os.getenv("AYON_WORKDIR")
-        if not os.path.exists(workdir):
+        if workdir and not os.path.exists(workdir):
             os.makedirs(workdir)
 
         plugins_dir = os.path.join(ZBRUSH_HOST_DIR, "plugins")
@@ -80,13 +79,10 @@ class ZbrushHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
         context = get_current_workfile_context()
         if not context:
             return get_global_context()
-        if "project_name" in context:
-            return context
-        # This is legacy way how context was stored
         return {
             "project_name": context.get("project_name"),
             "folder_path": context.get("folder_path"),
-            "task_name": context.get("task_name")
+            "task_name": context.get("task_name"),
         }
 
     # --- Workfile ---
@@ -104,9 +100,9 @@ class ZbrushHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
     def save_workfile(self, filepath=None):
         if not filepath:
             filepath = self.get_current_workfile()
+        if not filepath:
+            return None
         filepath = filepath.replace("\\", "/")
-        # # move the json data to the files
-        # # shutil.copy
         copy_ayon_data(filepath)
         os.environ["AYON_CURRENT_ZPR"] = filepath
         execute_zscript(f"""
@@ -168,14 +164,24 @@ class ZbrushHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
 
         # Stop application timer.
         webserver_url = os.environ.get("AYON_WEBSERVER_URL")
-        rest_api_url = "{}/timers_manager/stop_timer".format(webserver_url)
-        requests.post(rest_api_url)
+        if webserver_url:
+            rest_api_url = "{}/timers_manager/stop_timer".format(webserver_url)
+            requests.post(rest_api_url)
 
     def update_context_data(self, data, changes):
         return write_workfile_metadata(ZBRUSH_METADATA_CREATE_CONTEXT, data)
 
     def get_context_data(self):
-        get_load_workfile_metadata(ZBRUSH_METADATA_CREATE_CONTEXT)
+        json_dir = _get_workfile_metadata_dir(ZBRUSH_METADATA_CREATE_CONTEXT)
+        if not json_dir:
+            return {}
+        json_file = os.path.join(
+            json_dir, f"{ZBRUSH_METADATA_CREATE_CONTEXT}.json"
+        )
+        if not os.path.exists(json_file):
+            return {}
+        with open(json_file, "r") as data:
+            return json.load(data)
 
 
 def containerise(
@@ -215,6 +221,18 @@ def save_current_workfile_context(context):
     return write_context_metadata(ZBRUSH_SECTION_NAME_CONTEXT, context)
 
 
+def _get_workfile_metadata_dir(metadata_key, filepath=None):
+    """Return metadata directory path for a workfile and key."""
+    if filepath is None:
+        filepath = registered_host().get_current_workfile()
+    if not filepath:
+        return None
+    workfile_name = os.path.splitext(os.path.basename(filepath))[0].strip()
+    return os.path.join(
+        get_workdir(), ".zbrush_metadata", workfile_name, metadata_key
+    ).replace("\\", "/")
+
+
 def write_context_metadata(metadata_key, context):
     """Write context data into the related json
     which stores in .zbrush_metadata/key folder
@@ -229,50 +247,38 @@ def write_context_metadata(metadata_key, context):
     """
     work_dir = get_workdir()
     json_dir = os.path.join(
-        work_dir, ".zbrush_metadata", metadata_key).replace(
-            "\\", "/"
-        )
+        work_dir, ".zbrush_metadata", metadata_key
+    ).replace("\\", "/")
     os.makedirs(json_dir, exist_ok=True)
     json_file = f"{json_dir}/{metadata_key}.json"
     if os.path.exists(json_file):
-        with open (json_file, "r") as file:
+        with open(json_file, "r") as file:
             value = json.load(file)
             if value == context:
                 return
-    with open (json_file, "w") as file:
-        value = json.dumps(context)
-        file.write(value)
-        file.close()
+    with open(json_file, "w") as file:
+        file.write(json.dumps(context))
 
 
 def write_workfile_metadata(metadata_key, data=None):
     """Function to write workfile metadata(such as creator's context data
-    and instance data) in .zbrushmetadata/{workfile}/{metadata_key} folder
+    and instance data) in .zbrush_metadata/{workfile}/{metadata_key} folder
     This persists the current in-memory instance/creator's context data
     to be set for a specific workfile on disk. Usually used on save to
     persist updating instance data and context data used in publisher.
 
     Args:
         metadata_key (str): metadata key
-        data (list, optional): metadata. Defaults to None.
+        data (list | dict, optional): metadata. Defaults to None.
     """
     if data is None:
         data = []
-    current_file = registered_host().get_current_workfile()
-    if current_file:
-        current_file = os.path.splitext(
-            os.path.basename(current_file))[0].strip()
-    work_dir = get_workdir()
-    json_dir = os.path.join(
-        work_dir, ".zbrush_metadata",
-        current_file, metadata_key).replace(
-            "\\", "/"
-        )
+    json_dir = _get_workfile_metadata_dir(metadata_key)
+    if not json_dir:
+        return
     os.makedirs(json_dir, exist_ok=True)
-    with open (f"{json_dir}/{metadata_key}.json", "w") as file:
-        value = json.dumps(data)
-        file.write(value)
-        file.close()
+    with open(f"{json_dir}/{metadata_key}.json", "w") as file:
+        file.write(json.dumps(data))
 
 
 def get_current_workfile_context():
@@ -307,36 +313,28 @@ def get_containers():
 
 
 def write_load_metadata(data):
-    """Write/Edit the container data into the related json file("{subset_name}.json")
-    which stores in .zbrush_metadata/{workfile}/containers folder.
+    """Write/Edit the container data into the related json file
+    ("{subset_name}.json") which stores in
+    .zbrush_metadata/{workfile}/containers folder.
     This persists the current in-memory containers data
     to be set for updating and switching assets in scene inventory.
 
     Args:
-        metadata_key (str): metadata key for container
         data (list): list of container data
     """
-    current_file = registered_host().get_current_workfile()
-    if current_file:
-        current_file = os.path.splitext(
-            os.path.basename(current_file))[0].strip()
-    work_dir = get_workdir()
-    name = next((d["name"] for d in data), None)
-    json_dir = os.path.join(
-        work_dir, ".zbrush_metadata",
-        current_file, ZBRUSH_SECTION_NAME_CONTAINERS).replace(
-            "\\", "/"
-        )
+    json_dir = _get_workfile_metadata_dir(ZBRUSH_SECTION_NAME_CONTAINERS)
+    if not json_dir:
+        return
     os.makedirs(json_dir, exist_ok=True)
-    json_file = f"{json_dir}/{name}.json"
-    if os.path.exists(json_file):
-        with open(json_file, "w"):
-            pass
-
-    with open(json_file, "w") as file:
-        value = json.dumps(data)
-        file.write(value)
-        file.close()
+    grouped = {}
+    for item in data:
+        name = item.get("name")
+        if name:
+            grouped.setdefault(name, []).append(item)
+    for name, items in grouped.items():
+        json_file = f"{json_dir}/{name}.json"
+        with open(json_file, "w") as file:
+            file.write(json.dumps(items))
 
 
 def get_load_context_metadata():
@@ -348,24 +346,21 @@ def get_load_context_metadata():
     task name.
 
     Returns:
-        list: context data
+        dict: context data
     """
     file_content = {}
     work_dir = get_workdir()
     json_dir = os.path.join(
-        work_dir, ".zbrush_metadata", ZBRUSH_SECTION_NAME_CONTEXT).replace(
-            "\\", "/"
-        )
+        work_dir, ".zbrush_metadata", ZBRUSH_SECTION_NAME_CONTEXT
+    ).replace("\\", "/")
     if not os.path.exists(json_dir):
         return file_content
-    file_list = os.listdir(json_dir)
-    if not file_list:
-        return file_content
-    for file in file_list:
-        with open (f"{json_dir}/{file}", "r") as data:
-            content = ast.literal_eval(str(data.read().strip()))
+    for fname in os.listdir(json_dir):
+        if not fname.endswith(".json"):
+            continue
+        with open(f"{json_dir}/{fname}", "r") as data:
+            content = json.load(data)
             file_content.update(content)
-            data.close()
     return file_content
 
 
@@ -388,26 +383,15 @@ def get_load_workfile_metadata(metadata_key):
         list: list of metadata(create-context data or container data)
     """
     file_content = []
-    current_file = registered_host().get_current_workfile()
-    if current_file:
-        current_file = os.path.splitext(
-            os.path.basename(current_file))[0].strip()
-    work_dir = get_workdir()
-    json_dir = os.path.join(
-        work_dir, ".zbrush_metadata",
-        current_file, metadata_key).replace(
-            "\\", "/"
-        )
-    if not os.path.exists(json_dir):
+    json_dir = _get_workfile_metadata_dir(metadata_key)
+    if not json_dir or not os.path.exists(json_dir):
         return file_content
-    file_list = os.listdir(json_dir)
-    if not file_list:
-        return file_content
-    for file in file_list:
-        with open (f"{json_dir}/{file}", "r") as data:
+    for fname in os.listdir(json_dir):
+        if not fname.endswith(".json"):
+            continue
+        with open(f"{json_dir}/{fname}", "r") as data:
             content = json.load(data)
             file_content.extend(content)
-            data.close()
     return file_content
 
 
@@ -420,24 +404,17 @@ def get_instance_workfile_metadata():
     and any instances created by the users for publishing.
 
     Returns:
-        dict: instance data
+        list: instance data
     """
     file_content = []
-    current_file = registered_host().get_current_workfile()
-    if current_file:
-        current_file = os.path.splitext(
-            os.path.basename(current_file))[0].strip()
-    work_dir = get_workdir()
-    json_dir = os.path.join(
-        work_dir, ".zbrush_metadata",
-        current_file, ZBRUSH_SECTION_NAME_INSTANCES).replace(
-            "\\", "/"
-        )
-    if not os.path.exists(json_dir) or not os.listdir(json_dir):
+    json_dir = _get_workfile_metadata_dir(ZBRUSH_SECTION_NAME_INSTANCES)
+    if not json_dir or not os.path.exists(json_dir):
         return file_content
-    for file in os.listdir(json_dir):
-        with open (f"{json_dir}/{file}", "r") as data:
-            file_content = json.load(data)
+    for fname in os.listdir(json_dir):
+        if not fname.endswith(".json"):
+            continue
+        with open(f"{json_dir}/{fname}", "r") as data:
+            file_content.extend(json.load(data))
 
     return file_content
 
@@ -449,19 +426,13 @@ def remove_container_data(name):
     Args:
         name (str): object name stored in the container
     """
-    current_file = registered_host().get_current_workfile()
-    if current_file:
-        current_file = os.path.splitext(
-            os.path.basename(current_file))[0].strip()
-    work_dir = get_workdir()
-    json_dir = os.path.join(
-        work_dir, ".zbrush_metadata",
-        current_file, ZBRUSH_SECTION_NAME_CONTAINERS).replace(
-            "\\", "/"
-        )
-    all_fname_list = os.listdir(json_dir)
-    json_file = next((jfile for jfile in all_fname_list
-                               if jfile == f"{name}.json"), None)
+    json_dir = _get_workfile_metadata_dir(ZBRUSH_SECTION_NAME_CONTAINERS)
+    if not json_dir or not os.path.exists(json_dir):
+        return
+    json_file = next(
+        (jfile for jfile in os.listdir(json_dir) if jfile == f"{name}.json"),
+        None,
+    )
     if json_file:
         os.remove(f"{json_dir}/{json_file}")
 
@@ -497,74 +468,57 @@ def copy_ayon_data(filepath):
     Args:
         filepath (str): the workfile path to be saved
     """
+    current_filepath = registered_host().get_current_workfile()
+    if not current_filepath:
+        return
     filename = os.path.splitext(os.path.basename(filepath))[0].strip()
-    current_file = registered_host().get_current_workfile()
-    if current_file:
-        current_file = os.path.splitext(
-            os.path.basename(current_file))[0].strip()
-    work_dir = get_workdir()
+    current_file = os.path.splitext(
+        os.path.basename(current_filepath)
+    )[0].strip()
+    if current_file == filename:
+        return
     for name in [ZBRUSH_METADATA_CREATE_CONTEXT,
                  ZBRUSH_SECTION_NAME_INSTANCES,
                  ZBRUSH_SECTION_NAME_CONTAINERS]:
-        src_json_dir = os.path.join(
-            work_dir, ".zbrush_metadata", current_file, name).replace(
-                "\\", "/"
-            )
-        if not os.path.exists(src_json_dir):
+        src_json_dir = _get_workfile_metadata_dir(name, current_filepath)
+        if not src_json_dir or not os.path.exists(src_json_dir):
             continue
-        dst_json_dir = os.path.join(
-            work_dir, ".zbrush_metadata", filename, name).replace(
-                "\\", "/"
-            )
+        dst_json_dir = _get_workfile_metadata_dir(name, filepath)
+        if not dst_json_dir:
+            continue
         os.makedirs(dst_json_dir, exist_ok=True)
-        all_fname_list = [jfile for jfile in os.listdir(src_json_dir)
-                        if jfile.endswith("json")]
-        if all_fname_list:
-            for fname in all_fname_list:
-                src_json = f"{src_json_dir}/{fname}"
-                dst_json = f"{dst_json_dir}/{fname}"
-                shutil.copy(src_json, dst_json)
+        for fname in os.listdir(src_json_dir):
+            if fname.endswith(".json"):
+                shutil.copy(
+                    f"{src_json_dir}/{fname}", f"{dst_json_dir}/{fname}"
+                )
 
 
 def imprint(container, container_data):
     """Function to update the container data from
-    the related json file in .zbrushmetadata/{workfile}/container
+    the related json file in .zbrush_metadata/{workfile}/containers
     when updating or switching asset(s)
 
     Args:
-        container (str): container
+        container (dict): container
         container_data (dict): a dictionary containing
         representation_id and project_name
     """
-    old_container_data = []
-    data = {}
     name = container["objectName"]
-    current_file = registered_host().get_current_workfile()
-    if current_file:
-        current_file = os.path.splitext(
-            os.path.basename(current_file))[0].strip()
-    work_dir = get_workdir()
-    json_dir = os.path.join(
-        work_dir, ".zbrush_metadata",
-        current_file, ZBRUSH_SECTION_NAME_CONTAINERS).replace(
-            "\\", "/"
-        )
+    json_dir = _get_workfile_metadata_dir(ZBRUSH_SECTION_NAME_CONTAINERS)
+    if not json_dir or not os.path.exists(json_dir):
+        return
     js_fname = next((jfile for jfile in os.listdir(json_dir)
                      if jfile.endswith(f"{name}.json")), None)
     if js_fname:
-        with open(f"{json_dir}/{js_fname}", "r") as file:
+        json_path = f"{json_dir}/{js_fname}"
+        with open(json_path, "r") as file:
             old_container_data = json.load(file)
-            print(f"data: {type(old_container_data)}")
-            file.close()
 
-        open(f"{json_dir}/{js_fname}", 'w').close()
         for item in old_container_data:
-            data = item.copy()
-            data.update(container_data)
-        with open(f"{json_dir}/{js_fname}", "w") as file:
-            new_container_data = json.dumps([data])
-            file.write(new_container_data)
-            file.close()
+            item.update(container_data)
+        with open(json_path, "w") as file:
+            file.write(json.dumps(old_container_data))
 
 
 def tmp_current_file_check():
@@ -583,15 +537,18 @@ def tmp_current_file_check():
     output_filepath = output_file.name.replace("\\", "/")
     context_data_zscript = ("""
 [IFreeze,
-	[MemCreate, currentfile, 1000, 0]
-    [VarSet, currentfile, [FileNameExtract, [FileNameGetLastUsed], 2+4]]
-	[MemWriteString, currentfile, #filename, 0]
-	[MemSaveToFile, currentfile, "{output_filepath}", 0]
-	[MemDelete, currentfile]
+    [MemCreate, currentfile, 1000, 0]
+    [VarSet, filename, [FileNameExtract, [FileNameGetLastUsed], 2+4]]
+    [MemWriteString, currentfile, #filename, 0]
+    [MemSaveToFile, currentfile, "{output_filepath}", 0]
+    [MemDelete, currentfile]
 ]
 """).format(output_filepath=output_filepath)
-    execute_zscript(context_data_zscript)
-    with open(output_filepath) as data:
-        file_content = str(data.read().strip()).rstrip('\x00')
-    os.remove(output_filepath)
+    try:
+        execute_zscript_and_wait(context_data_zscript, output_filepath)
+        with open(output_filepath) as data:
+            file_content = str(data.read().strip()).rstrip("\x00")
+    finally:
+        if os.path.isfile(output_filepath):
+            os.remove(output_filepath)
     return file_content

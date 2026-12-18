@@ -23,6 +23,8 @@ class ValidateEditMode(pyblish.api.ContextPlugin,
     actions = [RepairContextAction]
 
     def process(self, context):
+        if not self.is_active(context.data):
+            return
         edit_mode = is_in_edit_mode()
         if int(edit_mode) == 0:
             raise PublishValidationError(

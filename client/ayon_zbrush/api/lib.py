@@ -35,7 +35,7 @@ def execute_zscript(zscript, communicator=None):
     """
     if not communicator:
         communicator = CommunicationWrapper.communicator
-    print(f"Executing ZScript: {zscript}")
+    log.debug(f"Executing ZScript: {zscript}")
     return communicator.execute_zscript(zscript)
 
 
@@ -89,7 +89,7 @@ def wait_zscript(until=None,
     while True:
         if until is not None and until():
             # We have reached the `until` condition
-            print("Condition met..")
+            log.debug("Condition met.")
             return -1
 
         t = time.time()
@@ -101,8 +101,10 @@ def wait_zscript(until=None,
         # Check the periodic pings we have sent - check only the last pings
         # up to the max amount.
         if os.path.exists(ping_filepath):
-            print(f"Sent {num_pings_sent} pings. "
-                  f"Received answer after {t-start_time} seconds.")
+            log.debug(
+                f"Sent {num_pings_sent} pings. "
+                f"Received answer after {t - start_time} seconds."
+            )
             if os.path.isfile(ping_filepath):
                 os.remove(ping_filepath)
 
@@ -148,7 +150,7 @@ def execute_zscript_and_wait(zscript,
 
     """
     if check_filepath is None:
-        var_name = str(uuid.uuid4())
+        var_name = str(uuid.uuid4()).replace("-", "_")
         success_check_file = get_tempfile_path().replace("\\", "/")
         zscript += f"""
 [MemCreate, "AYON_{var_name}", 1, 0]
@@ -163,18 +165,22 @@ def execute_zscript_and_wait(zscript,
         if filepath and os.path.exists(filepath):
             return True
 
-    fn = functools.partial(wait_until, check_filepath)
+    fn = functools.partial(wait_until, success_check_file)
 
-    execute_zscript(zscript)
-    wait_zscript(until=fn,
-                 wait=wait,
-                 ping_wait=ping_wait,
-                 timeout=timeout)
+    try:
+        execute_zscript(zscript)
+        wait_zscript(until=fn,
+                     wait=wait,
+                     ping_wait=ping_wait,
+                     timeout=timeout)
 
-    if not os.path.exists(success_check_file):
-        raise RuntimeError(
-            f"Success file does not exist: {success_check_file}"
-        )
+        if not os.path.exists(success_check_file):
+            raise RuntimeError(
+                f"Success file does not exist: {success_check_file}"
+            )
+    finally:
+        if check_filepath is None and os.path.isfile(success_check_file):
+            os.remove(success_check_file)
 
 
 def get_workdir() -> str:
@@ -199,11 +205,17 @@ def export_tool(filepath: str, subdivision_level: int = 0):
     # Only set any subdiv level if subdiv level != 0
     set_subdivs_script = ""
     if subdivision_level != 0:
+        if subdivision_level > 0:
+            target_subd = str(subdivision_level)
+        else:
+            sub_offset = abs(subdivision_level) - 1
+            target_subd = (
+                "#maxsubd" if sub_offset == 0 else f"#maxsubd - {sub_offset}"
+            )
         set_subdivs_script = f"""
 [VarSet, maxsubd, [IGetMax, "Tool:Geometry:SDiv"]]
 [If, #maxsubd > 0,
-    [ISet, "Tool:Geometry:SDiv", {subdivision_level}, 0],
-    [ISet, "Tool:Geometry:SDiv", #maxsubd - {subdivision_level}, 0]
+    [ISet, "Tool:Geometry:SDiv", {target_subd}, 0]
 ]"""
 
     # Export tool
@@ -243,10 +255,14 @@ def is_in_edit_mode() -> bool:
 [MemDelete, EditMode]
 ]
 """).format(temp_file=temp_path)
-    execute_zscript_and_wait(in_edit_mode, temp_path, timeout=3)
-    with open(temp_path, "r") as mode:
-        content = str(mode.read())
-        bool_mode = content.rstrip('\x00')
+    try:
+        execute_zscript_and_wait(in_edit_mode, temp_path, timeout=3)
+        with open(temp_path, "r") as mode:
+            content = str(mode.read())
+            bool_mode = content.rstrip("\x00")
+    finally:
+        if os.path.isfile(temp_path):
+            os.remove(temp_path)
 
     return bool(int(bool_mode))
 
@@ -259,7 +275,6 @@ def remove_subtool(basename):
   [VarSet, subtoolName, [IGetTitle, "Tool:ItemInfo"]] // Get the tool name
   [VarSet, subtoolName, [StrExtract, subtoolName, 0, [StrLength, subtoolName] - 2]]
   [VarSet, name,  [StrFind, "{basename}", subtoolName]]
-  [Note, name]
   [If, name >= 0,
   [IKeyPress,'3',[IPress,Tool:SubTool:Delete]]
   ]
